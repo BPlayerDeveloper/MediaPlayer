@@ -210,6 +210,18 @@ class IPTVManager:
 
         return len(new_channels)
 
+    def add_channels(self, channels: List[IPTVChannel]) -> int:
+        """Add channels that are not already listed (by address). Returns how many were new."""
+        known = {c.url for c in self.channels}
+        new = []
+        for channel in channels:
+            if channel.url not in known:
+                known.add(channel.url)
+                new.append(channel)
+        self.channels.extend(new)
+        self._refresh_groups()
+        return len(new)
+
     def filter_channels(self, query: str = "", group: str = "All") -> List[IPTVChannel]:
         results = self.channels
         if group and group != "All":

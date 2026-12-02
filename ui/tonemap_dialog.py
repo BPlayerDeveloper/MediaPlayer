@@ -6,7 +6,8 @@ HDR10 to SDR Rec.709, and precision color science grading.
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QComboBox, QSlider, QGroupBox, QGridLayout, QFrame, QScrollArea
+    QComboBox, QSlider, QGroupBox, QGridLayout, QFrame, QScrollArea,
+    QSpinBox, QAbstractSpinBox
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from core.tonemap_engine import TonemapEngine
@@ -160,7 +161,7 @@ class TonemapControlDrawer(QWidget):
             QPushButton.btnResetSlider:pressed {
                 background: #2a2c3a;
             }
-            QLabel.valBadge {
+            QSpinBox.valBadge {
                 background: #161720;
                 border: 1px solid #252633;
                 border-radius: 4px;
@@ -170,7 +171,6 @@ class TonemapControlDrawer(QWidget):
                 font-weight: 600;
                 padding: 2px 5px;
                 min-width: 34px;
-                qproperty-alignment: AlignCenter;
             }
         """)
 
@@ -304,48 +304,48 @@ class TonemapControlDrawer(QWidget):
         # Left Column: Brightness, Contrast, Saturation
         adj_grid.addWidget(self._make_label("Brightness:"), 0, 0)
         self.slider_bright = self._create_adj_slider(-100, 100, -6)
-        self.lbl_bright = self._make_val_badge("-6")
+        self.spin_bright = self._make_value_box(self.slider_bright)
         self.btn_rst_bright = self._create_reset_btn(lambda: self._reset_single_slider(self.slider_bright, 0))
-        self.slider_bright.valueChanged.connect(lambda v: self._on_adj_slider(self.lbl_bright, v))
+        self.slider_bright.valueChanged.connect(lambda v: self._on_adj_slider(self.spin_bright, v))
         adj_grid.addWidget(self.slider_bright, 0, 1)
-        adj_grid.addWidget(self.lbl_bright, 0, 2)
+        adj_grid.addWidget(self.spin_bright, 0, 2)
         adj_grid.addWidget(self.btn_rst_bright, 0, 3)
 
         adj_grid.addWidget(self._make_label("Contrast:"), 1, 0)
         self.slider_contrast = self._create_adj_slider(-100, 100, 0)
-        self.lbl_contrast = self._make_val_badge("0")
+        self.spin_contrast = self._make_value_box(self.slider_contrast)
         self.btn_rst_contrast = self._create_reset_btn(lambda: self._reset_single_slider(self.slider_contrast, 0))
-        self.slider_contrast.valueChanged.connect(lambda v: self._on_adj_slider(self.lbl_contrast, v))
+        self.slider_contrast.valueChanged.connect(lambda v: self._on_adj_slider(self.spin_contrast, v))
         adj_grid.addWidget(self.slider_contrast, 1, 1)
-        adj_grid.addWidget(self.lbl_contrast, 1, 2)
+        adj_grid.addWidget(self.spin_contrast, 1, 2)
         adj_grid.addWidget(self.btn_rst_contrast, 1, 3)
 
         adj_grid.addWidget(self._make_label("Saturation:"), 2, 0)
         self.slider_sat = self._create_adj_slider(-100, 100, 0)
-        self.lbl_sat = self._make_val_badge("0")
+        self.spin_sat = self._make_value_box(self.slider_sat)
         self.btn_rst_sat = self._create_reset_btn(lambda: self._reset_single_slider(self.slider_sat, 0))
-        self.slider_sat.valueChanged.connect(lambda v: self._on_adj_slider(self.lbl_sat, v))
+        self.slider_sat.valueChanged.connect(lambda v: self._on_adj_slider(self.spin_sat, v))
         adj_grid.addWidget(self.slider_sat, 2, 1)
-        adj_grid.addWidget(self.lbl_sat, 2, 2)
+        adj_grid.addWidget(self.spin_sat, 2, 2)
         adj_grid.addWidget(self.btn_rst_sat, 2, 3)
 
         # Right Column: Gamma, Hue, Reset All
         adj_grid.addWidget(self._make_label("Gamma:"), 0, 4)
         self.slider_gamma = self._create_adj_slider(-100, 100, -5)
-        self.lbl_gamma = self._make_val_badge("-5")
+        self.spin_gamma = self._make_value_box(self.slider_gamma)
         self.btn_rst_gamma = self._create_reset_btn(lambda: self._reset_single_slider(self.slider_gamma, 0))
-        self.slider_gamma.valueChanged.connect(lambda v: self._on_adj_slider(self.lbl_gamma, v))
+        self.slider_gamma.valueChanged.connect(lambda v: self._on_adj_slider(self.spin_gamma, v))
         adj_grid.addWidget(self.slider_gamma, 0, 5)
-        adj_grid.addWidget(self.lbl_gamma, 0, 6)
+        adj_grid.addWidget(self.spin_gamma, 0, 6)
         adj_grid.addWidget(self.btn_rst_gamma, 0, 7)
 
         adj_grid.addWidget(self._make_label("Hue:"), 1, 4)
         self.slider_hue = self._create_adj_slider(-180, 180, 0)
-        self.lbl_hue = self._make_val_badge("0°")
+        self.spin_hue = self._make_value_box(self.slider_hue, "°")
         self.btn_rst_hue = self._create_reset_btn(lambda: self._reset_single_slider(self.slider_hue, 0))
-        self.slider_hue.valueChanged.connect(lambda v: self._on_adj_slider(self.lbl_hue, v, "°"))
+        self.slider_hue.valueChanged.connect(lambda v: self._on_adj_slider(self.spin_hue, v))
         adj_grid.addWidget(self.slider_hue, 1, 5)
-        adj_grid.addWidget(self.lbl_hue, 1, 6)
+        adj_grid.addWidget(self.spin_hue, 1, 6)
         adj_grid.addWidget(self.btn_rst_hue, 1, 7)
 
         btn_reset = QPushButton("Reset All to 0")
@@ -416,10 +416,35 @@ class TonemapControlDrawer(QWidget):
         return lbl
 
     @staticmethod
-    def _make_val_badge(text: str) -> QLabel:
-        lbl = QLabel(text)
-        lbl.setProperty("class", "valBadge")
-        return lbl
+    def _make_value_box(slider: QSlider, suffix: str = "") -> QSpinBox:
+        """Editable number next to a slider: type a value and press Enter."""
+        box = QSpinBox()
+        box.setProperty("class", "valBadge")
+        box.setRange(slider.minimum(), slider.maximum())
+        box.setValue(slider.value())
+        box.setSuffix(suffix)
+        box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box.setKeyboardTracking(False)  # apply on Enter / focus out, not on every keystroke
+        box.setFixedSize(52, 22)
+        box.setStyleSheet(
+            "QSpinBox { background: #161720; border: 1px solid #3a3b4d; border-radius: 4px;"
+            " color: #e4e4e7; font-weight: 600; padding: 0; }"
+            "QSpinBox:focus { border: 1px solid #00d2ff; }"
+        )
+        box.setToolTip(f"Type a value from {slider.minimum()} to {slider.maximum()}")
+        box.valueChanged.connect(slider.setValue)
+        # Enter hands the keyboard back, so playback shortcuts work again
+        box.lineEdit().returnPressed.connect(box.clearFocus)
+        return box
+
+    @staticmethod
+    def _show_adjustment(slider: QSlider, box: QSpinBox, value: int):
+        """Display a value set elsewhere (preset change) without re-applying it."""
+        for widget in (slider, box):
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
 
     def _create_reset_btn(self, on_click) -> QPushButton:
         btn = QPushButton()
@@ -443,8 +468,10 @@ class TonemapControlDrawer(QWidget):
         s.setValue(default)
         return s
 
-    def _on_adj_slider(self, label: QLabel, val: int, suffix: str = ""):
-        label.setText(f"{val}{suffix}")
+    def _on_adj_slider(self, box: QSpinBox, val: int):
+        box.blockSignals(True)
+        box.setValue(val)
+        box.blockSignals(False)
         self._apply_color_adjustments()
 
     def _apply_color_adjustments(self):
@@ -546,27 +573,12 @@ class TonemapControlDrawer(QWidget):
 
         adjs = info.get("adjustments", {})
         if hasattr(self, "slider_bright"):
-            self.slider_bright.blockSignals(True)
-            self.slider_bright.setValue(adjs.get("brightness", 0))
-            self.lbl_bright.setText(str(adjs.get("brightness", 0)))
-            self.slider_bright.blockSignals(False)
+            self._show_adjustment(self.slider_bright, self.spin_bright, adjs.get("brightness", 0))
         if hasattr(self, "slider_contrast"):
-            self.slider_contrast.blockSignals(True)
-            self.slider_contrast.setValue(adjs.get("contrast", 0))
-            self.lbl_contrast.setText(str(adjs.get("contrast", 0)))
-            self.slider_contrast.blockSignals(False)
+            self._show_adjustment(self.slider_contrast, self.spin_contrast, adjs.get("contrast", 0))
         if hasattr(self, "slider_sat"):
-            self.slider_sat.blockSignals(True)
-            self.slider_sat.setValue(adjs.get("saturation", 0))
-            self.lbl_sat.setText(str(adjs.get("saturation", 0)))
-            self.slider_sat.blockSignals(False)
+            self._show_adjustment(self.slider_sat, self.spin_sat, adjs.get("saturation", 0))
         if hasattr(self, "slider_gamma"):
-            self.slider_gamma.blockSignals(True)
-            self.slider_gamma.setValue(adjs.get("gamma", 0))
-            self.lbl_gamma.setText(str(adjs.get("gamma", 0)))
-            self.slider_gamma.blockSignals(False)
+            self._show_adjustment(self.slider_gamma, self.spin_gamma, adjs.get("gamma", 0))
         if hasattr(self, "slider_hue"):
-            self.slider_hue.blockSignals(True)
-            self.slider_hue.setValue(adjs.get("hue", 0))
-            self.lbl_hue.setText(f"{adjs.get('hue', 0)}°")
-            self.slider_hue.blockSignals(False)
+            self._show_adjustment(self.slider_hue, self.spin_hue, adjs.get("hue", 0))

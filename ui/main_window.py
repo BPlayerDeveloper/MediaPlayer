@@ -8,24 +8,25 @@ import os
 import sys
 import time
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QDockWidget,
-    QFileDialog, QInputDialog, QMessageBox, QMenuBar, QMenu,
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFileDialog, QInputDialog, QMessageBox, QMenuBar, QMenu,
     QStatusBar, QLabel, QFrame, QSizePolicy
 )
-from PyQt6.QtCore import Qt, QTimer, QPoint, pyqtSlot
+from PyQt6.QtCore import QEvent, Qt, QTimer, QPoint, pyqtSlot
 from PyQt6.QtGui import QAction, QActionGroup, QKeySequence, QIcon, QMouseEvent, QKeyEvent, QImage, QGuiApplication, QPainter, QColor, QPalette
 
 from core.mpv_engine import MPVEngine
 from core.dcp_parser import DCPParser, DCPPackage
 from core.iptv_manager import IPTVManager, IPTVChannel
-from core.playlist_manager import PlaylistManager, PlaylistItem
+from core.playlist_manager import PlaylistManager, PlaylistItem, scan_folder
 from core.media_inspector import MediaInspector
 from core.gpu_detector import GPUDetector
 
 from ui.video_widget import VideoWidget
 from ui.osc_controls import OSCControls
 from ui.iptv_drawer import IPTVDrawer
+from core.dash_manifest import is_dash_url
 from ui.playlist_drawer import PlaylistDrawer
+from ui.history_controller import HistoryController
 from ui.tonemap_dialog import TonemapControlDrawer
 from ui.dcp_dialog import DCPInspectorDialog
 from ui.codec_info_dialog import CodecInfoDialog
@@ -42,6 +43,7 @@ from core.pns_controller import PnSController
 from core.stereo3d_engine import Stereo3DEngine
 from typing import Optional, Any
 from ui.theme import DARK_THEME_QSS, get_theme_qss
+from ui.overlay_drawer import OverlayDrawer
 
 
 class VideoOverlayContainer(QWidget):
@@ -55,7 +57,9 @@ class VideoOverlayContainer(QWidget):
         pal.setColor(QPalette.ColorRole.Base, QColor(0, 0, 0))
         self.setPalette(pal)
         self.setMouseTracking(True)
-        self.setStyleSheet("background-color: #000000;")
+        # Scoped to the container itself so the drawers inside it keep the app theme
+        self.setStyleSheet("VideoOverlayContainer, OSCControls QWidget { background-color: #000000; }")
+        self.drawers: list = []
         self.video_widget: Optional[VideoWidget] = None
         self.osc: Optional[OSCControls] = None
         self.toast_lbl: Optional[QLabel] = None
@@ -73,6 +77,22 @@ class VideoOverlayContainer(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.update_layout()
+
+    def set_drawers(self, drawers: list):
+        """Keep these panels above the video and the OSC."""
+        self.drawers = drawers
+        # The OSC raises itself on mouse movement; put an open drawer back on top when it does.
+        self.osc.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        if obj is self.osc and ev.type() == QEvent.Type.ZOrderChange:
+            self._raise_open_drawer()
+        return super().eventFilter(obj, ev)
+
+    def _raise_open_drawer(self):
+        for drawer in self.drawers:
+            if not drawer.isHidden():
+                drawer.raise_()
 
     def contextMenuEvent(self, ev):
         p = self.parentWidget()
@@ -94,7 +114,7 @@ class VideoOverlayContainer(QWidget):
         # 2. Floating OSC Controller HUD centered above the bottom edge
         if self.osc:
             osc_w = min(max(w - 40, 500), 1200)
-            osc_h = 92
+            osc_h = 118  # timeline, source/colour badges, controls
             osc_x = max(10, (w - osc_w) // 2)
             osc_y = max(10, h - osc_h - 20)
             self.osc.set_resting_geometry(osc_x, osc_y, osc_w, osc_h)
@@ -104,6 +124,12 @@ class VideoOverlayContainer(QWidget):
         if self.toast_lbl:
             self.toast_lbl.move(24, 24)
             self.toast_lbl.raise_()
+
+        # 4. Side drawers float over everything above
+        for drawer in self.drawers:
+            if not drawer.isHidden():
+                drawer.reposition()
+                drawer.raise_()
 
     def mouseMoveEvent(self, ev):
         if self.osc:
@@ -126,6 +152,7 @@ class MainWindow(QMainWindow):
         self.iptv_mgr = IPTVManager()
         self.playlist_mgr = PlaylistManager()
         self.current_media_path: str = ""
+        self._stream_badge_pending_format = False
         self.current_source_codec_str: str = ""
         self.iab_visualizer: Optional[IABVisualizerDialog] = None
 
@@ -141,6 +168,11 @@ class MainWindow(QMainWindow):
 
         # Side Docks
         self._init_docks()
+
+        # Saved playlists, recently watched and resume
+        self.history = HistoryController(self)
+        self.playlist_drawer.about_to_clear.connect(self.history.new_playlist_session)
+        QTimer.singleShot(800, self.history.announce_resume)
 
         # Menu Bar
         self._init_menus()
@@ -211,30 +243,29 @@ class MainWindow(QMainWindow):
         self.osc.fullscreen_clicked.connect(self.toggle_fullscreen)
 
     def _init_docks(self):
+        """Side panels. They overlay the video: opening one never moves or resizes anything."""
         # 1. IPTV Dock
-        self.iptv_dock = QDockWidget("Live TV / IPTV Channels", self)
+        self.iptv_dock = OverlayDrawer("Live TV / IPTV Channels", self.central_container)
         self.iptv_drawer = IPTVDrawer(self.iptv_mgr, self.iptv_dock)
         self.iptv_drawer.channel_selected.connect(self.play_iptv_channel)
         self.iptv_dock.setWidget(self.iptv_drawer)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.iptv_dock)
-        self.iptv_dock.hide()
 
         # 2. Playlist Dock
-        self.playlist_dock = QDockWidget("Play Queue & History", self)
+        self.playlist_dock = OverlayDrawer("Play Queue & History", self.central_container)
         self.playlist_drawer = PlaylistDrawer(self.playlist_mgr, self.playlist_dock)
         self.playlist_drawer.item_activated.connect(self._play_playlist_index)
         self.playlist_drawer.item_added.connect(self._add_playlist_item)
+        self.playlist_drawer.folder_added.connect(self._add_folder_to_playlist)
+        self.playlist_drawer.previous_requested.connect(self.action_playlist_previous)
+        self.playlist_drawer.next_requested.connect(self.action_playlist_next)
         self.playlist_dock.setWidget(self.playlist_drawer)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.playlist_dock)
-        self.playlist_dock.hide()
 
         # 3. Tonemapping Dock
-        self.tonemap_dock = QDockWidget("Color Science & Tonemapping", self)
+        self.tonemap_dock = OverlayDrawer("Color Science & Tonemapping", self.central_container)
         self.tonemap_drawer = TonemapControlDrawer(self.engine.tonemap_engine, self.tonemap_dock)
         self.tonemap_drawer.preset_changed.connect(self._on_drawer_preset_changed)
         self.tonemap_dock.setWidget(self.tonemap_drawer)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.tonemap_dock)
-        self.tonemap_dock.hide()
+        self.central_container.set_drawers([self.iptv_dock, self.playlist_dock, self.tonemap_dock])
 
     def _init_menus(self):
         mb = self.menuBar()
@@ -246,6 +277,12 @@ class MainWindow(QMainWindow):
         act_open_file.setShortcut(QKeySequence("Ctrl+O"))
         act_open_file.triggered.connect(self.action_open_file)
         file_menu.addAction(act_open_file)
+
+        act_open_folder = QAction("Open F&older as Playlist...", self)
+        act_open_folder.setShortcut(QKeySequence("Ctrl+Shift+O"))
+        act_open_folder.triggered.connect(self.action_open_folder)
+        file_menu.addAction(act_open_folder)
+        self.addAction(act_open_folder)
 
         act_open_dcp = QAction("Open &DCP Cinema Folder...", self)
         act_open_dcp.setShortcut(QKeySequence("Ctrl+D"))
@@ -275,6 +312,7 @@ class MainWindow(QMainWindow):
         act_exit.setShortcut(QKeySequence("Ctrl+Q"))
         act_exit.triggered.connect(self.close)
         file_menu.addAction(act_exit)
+        self.history.build_menus(file_menu, act_snapshot)
 
         # --- PLAYBACK MENU ---
         play_menu = mb.addMenu("&Playback")
@@ -318,6 +356,19 @@ class MainWindow(QMainWindow):
         act_goto.triggered.connect(self.open_goto_dialog)
         play_menu.addAction(act_goto)
 
+        # Play queue navigation
+        act_item_prev = QAction("Previous Item in Queue", self)
+        act_item_prev.setShortcuts([QKeySequence("Shift+PgUp"), QKeySequence(Qt.Key.Key_MediaPrevious)])
+        act_item_prev.triggered.connect(self.action_playlist_previous)
+        play_menu.addAction(act_item_prev)
+        self.addAction(act_item_prev)
+
+        act_item_next = QAction("Next Item in Queue", self)
+        act_item_next.setShortcuts([QKeySequence("Shift+PgDown"), QKeySequence(Qt.Key.Key_MediaNext)])
+        act_item_next.triggered.connect(self.action_playlist_next)
+        play_menu.addAction(act_item_next)
+        self.addAction(act_item_next)
+
         # Chapters / Reels Submenu
         self.menu_chapters = play_menu.addMenu("📍 Chapters / Reels")
         self.menu_chapters.aboutToShow.connect(self._populate_chapters_menu)
@@ -325,12 +376,12 @@ class MainWindow(QMainWindow):
         # A-B Repeat Submenu
         ab_menu = play_menu.addMenu("🔁 A-B Repeat Loop")
         act_set_a = QAction("Set Point A", self)
-        act_set_a.setShortcut(QKeySequence("["))
+        act_set_a.setShortcut(QKeySequence("{"))  # Shift+[
         act_set_a.triggered.connect(self.action_set_ab_point_a)
         ab_menu.addAction(act_set_a)
 
         act_set_b = QAction("Set Point B (Start Loop)", self)
-        act_set_b.setShortcut(QKeySequence("]"))
+        act_set_b.setShortcut(QKeySequence("}"))  # Shift+]
         act_set_b.triggered.connect(self.action_set_ab_point_b)
         ab_menu.addAction(act_set_b)
 
@@ -573,12 +624,12 @@ class MainWindow(QMainWindow):
         sub_menu.addSeparator()
 
         act_sub_delay_plus = QAction("Subtitle Delay: +100ms", self)
-        act_sub_delay_plus.setShortcut(QKeySequence("X"))
+        act_sub_delay_plus.setShortcuts([QKeySequence("]"), QKeySequence("X")])
         act_sub_delay_plus.triggered.connect(lambda: self._adjust_sub_delay(0.1))
         sub_menu.addAction(act_sub_delay_plus)
 
         act_sub_delay_minus = QAction("Subtitle Delay: -100ms", self)
-        act_sub_delay_minus.setShortcut(QKeySequence("Z"))
+        act_sub_delay_minus.setShortcuts([QKeySequence("["), QKeySequence("Z")])
         act_sub_delay_minus.triggered.connect(lambda: self._adjust_sub_delay(-0.1))
         sub_menu.addAction(act_sub_delay_minus)
 
@@ -750,7 +801,7 @@ class MainWindow(QMainWindow):
         # Escape key exits fullscreen (never enters fullscreen)
         self.act_escape_fs = QAction("Exit Fullscreen", self)
         self.act_escape_fs.setShortcut(QKeySequence(Qt.Key.Key_Escape))
-        self.act_escape_fs.triggered.connect(self.exit_fullscreen)
+        self.act_escape_fs.triggered.connect(self.action_escape)
         self.addAction(self.act_escape_fs)
 
     def set_theme(self, theme_name: str):
@@ -783,6 +834,7 @@ class MainWindow(QMainWindow):
         self.engine.bridge.tonemap_status_signal.connect(self._on_tonemap_status_changed)
         self.engine.bridge.defect_detected_signal.connect(self._handle_defect_detected)
         self.engine.bridge.video_cover_signal.connect(self.video_widget.set_switch_cover)
+        self.engine.bridge.video_params_signal.connect(self._on_engine_video_params)
         self._last_auto_color_toast = None
 
     def _on_engine_track_list_changed(self, tracks: list):
@@ -791,6 +843,14 @@ class MainWindow(QMainWindow):
             self.menu_video_tracks.clear()
             self.menu_audio_tracks.clear()
             self.menu_sub_tracks.clear()
+
+    def _on_engine_video_params(self):
+        # Streams cannot be probed up front, so their badge is filled in once video decodes
+        if not self._stream_badge_pending_format:
+            return
+        summary = self.engine.get_video_summary()
+        if summary:
+            self._update_source_codec_display(summary)
 
     def _on_nv_active_changed(self, active: bool):
         if active:
@@ -916,7 +976,8 @@ class MainWindow(QMainWindow):
         self.show_toast(f"✅ Playback cleanly auto-recovered at {mins:02d}:{secs:02d}.")
 
     # Playback Actions
-    def play_media(self, uri: str, title: str = "", item_type: str = "file"):
+    def play_media(self, uri: str, title: str = "", item_type: str = "file", start_pos: float = 0.0):
+        self.history.capture()  # position of whatever is being replaced
         # Ensure decoders and video output pipeline are verified and ready before loading media
         self.engine.ensure_decoders_ready()
 
@@ -930,16 +991,24 @@ class MainWindow(QMainWindow):
         self.osc.update_position(0.0, 0.0, 0.0)
         self._update_source_codec_display("Loading...")
         self._last_auto_color_toast = None
+        self._stream_badge_pending_format = False
 
         self.current_media_path = uri
-        self.playlist_mgr.add_item(uri, title, item_type)
+        self.playlist_mgr.open_item(uri, title, item_type)
         self.playlist_drawer.refresh_list()
-        self.engine.play(uri)
+        if start_pos > 0:
+            self.engine.play(uri, start_pos=start_pos)
+        else:
+            self.engine.play(uri)
+        self.history.started(uri, title, item_type)
         self.lbl_status_media.setText(f"Playing: {title or os.path.basename(uri)}")
         self.video_widget.hide_timer.start()
 
-        if item_type == "iptv" or uri.startswith(("http://", "https://", "rtmp://", "rtsp://")):
+        if item_type == "iptv":
             self._update_source_codec_display("Live Stream")
+        elif uri.lower().startswith(("http://", "https://", "rtmp://", "rtsp://")):
+            self._stream_badge_pending_format = True
+            self._update_source_codec_display("Stream")  # until (unless) video decodes
         else:
             try:
                 probe = MediaInspector.inspect_file(uri)
@@ -949,9 +1018,17 @@ class MainWindow(QMainWindow):
                 self._update_source_codec_display("Media File")
 
     def play_iptv_channel(self, channel: IPTVChannel):
-        self.show_toast(f"Tuning Live TV: {channel.name} ({channel.resolution})")
+        if is_dash_url(channel.url):
+            # Treated like any stream URL: codec badge, and resume if it is not live
+            self.show_toast(f"Opening: {channel.name}")
+            self.play_media(channel.url, channel.name, "url")
+            return
+        suffix = f" ({channel.resolution})" if channel.resolution else ""
+        self.show_toast(f"Tuning Live TV: {channel.name}{suffix}")
         self.play_media(channel.url, channel.name, "iptv")
-        self._update_source_codec_display(f"Live Stream | {channel.resolution}")
+        self._update_source_codec_display(
+            f"Live Stream | {channel.resolution}" if channel.resolution else "Live Stream"
+        )
 
     @staticmethod
     def _dcp_badge_suffix(cpl) -> str:
@@ -978,6 +1055,8 @@ class MainWindow(QMainWindow):
         return f"{dvis_note}{ar_note}{aud_note}"
 
     def play_dcp_folder(self, folder_path: str, start_reel_index: int = 0):
+        self._stream_badge_pending_format = False
+        self.history.capture()
         try:
             # Discard all contents and tracks loaded for the previous file
             self.menu_video_tracks.clear()
@@ -989,10 +1068,13 @@ class MainWindow(QMainWindow):
             self._update_source_codec_display("Loading DCP...")
 
             self.current_media_path = folder_path
+            self.playlist_mgr.open_item(folder_path, "", "dcp")
+            self.playlist_drawer.refresh_list()
             pkg = DCPParser.parse(folder_path)
             cpl = pkg.default_composition
             safe_reel_idx = max(0, min(start_reel_index, len(cpl.reels) - 1)) if (cpl and cpl.reels) else 0
             self.engine.play_dcp_package(pkg, 0, safe_reel_idx)
+            self.history.started(folder_path, (cpl.title if cpl else ""), "dcp")
             self.lbl_status_media.setText(f"DCP Cinema: {cpl.title}")
             self.show_toast(f"Loaded DCP: {cpl.title}{self._dcp_badge_suffix(cpl)}")
             if cpl and getattr(cpl, "is_dolby_vision", False):
@@ -1041,7 +1123,22 @@ class MainWindow(QMainWindow):
         self.osc.set_play_state(not self.engine.is_paused)
         self.show_toast("Paused" if self.engine.is_paused else "Playing")
 
+    def resume_media(self, uri: str, title: str, item_type: str, position: float):
+        """Open media and continue from `position` seconds."""
+        if item_type == "dcp":
+            self.play_dcp_folder(uri)
+            if position > 0:
+                QTimer.singleShot(600, lambda: self.engine.seek(position, relative=False))
+        else:
+            self.play_media(uri, title, item_type, start_pos=position)
+
+    def closeEvent(self, event):
+        self.history.autosave()
+        self.history.timer.stop()
+        super().closeEvent(event)
+
     def stop_playback(self):
+        self.history.stopped()
         self.engine.stop()
         self.video_widget.set_subtitle_engine(None)
         self.osc.set_play_state(False)
@@ -1356,9 +1453,32 @@ class MainWindow(QMainWindow):
         # Auto advance playlist
         next_item = self.playlist_mgr.next()
         if next_item:
-            self.play_media(next_item.uri, next_item.title, next_item.item_type)
+            self._play_item(next_item)
         else:
             self.osc.set_play_state(False)
+
+    def _play_item(self, item: PlaylistItem):
+        """Play a queue entry with the loader that matches its type."""
+        if item.item_type == "dcp":
+            self.play_dcp_folder(item.uri)
+        else:
+            self.play_media(item.uri, item.title, item.item_type)
+
+    def action_playlist_next(self):
+        item = self.playlist_mgr.next(manual=True)
+        if item:
+            self._play_item(item)
+        else:
+            self.show_toast("End of play queue")
+
+    def action_playlist_previous(self):
+        mgr = self.playlist_mgr
+        if mgr.current_index <= 0 and mgr.repeat_mode != mgr.REPEAT_ALL:
+            self.show_toast("Start of play queue")
+            return
+        item = mgr.previous(manual=True)
+        if item:
+            self._play_item(item)
 
     def _try_play_mxf_as_dcp_reel(self, file_path: str) -> bool:
         """If file_path is a picture/sound MXF inside a DCP folder, open the DCP at that reel."""
@@ -1396,6 +1516,28 @@ class MainWindow(QMainWindow):
             self.play_media(path)
         else:
             pass
+
+    def action_open_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Open Folder as Playlist")
+        if folder:
+            self.open_folder_as_playlist(folder)
+
+    def open_folder_as_playlist(self, folder_path: str):
+        """Replace the play queue with a folder's media and play it from the first item."""
+        if DCPParser.is_dcp_folder(folder_path):
+            self.play_dcp_folder(folder_path)
+            return
+        if not scan_folder(folder_path):
+            self.show_toast("No playable files in that folder")
+            return  # leave the current queue alone
+        self.history.capture()
+        self.history.new_playlist_session()  # the queue being replaced stays restorable
+        self.playlist_mgr.clear()
+        added = self.playlist_mgr.add_folder(folder_path)
+        self.playlist_drawer.refresh_list()
+        self.playlist_dock.show()
+        self.show_toast(f"Playing folder: {len(added)} files")
+        self._play_playlist_index(0)
 
     def action_open_dcp(self):
         folder = QFileDialog.getExistingDirectory(self, "Select Digital Cinema Package (DCP) Folder")
@@ -1899,7 +2041,7 @@ class MainWindow(QMainWindow):
         cur = getattr(self.engine.player, "sub_delay", 0.0) or 0.0
         new_d = cur + delta_sec
         self.engine.set_sub_delay(new_d)
-        self.show_toast(f"Sub Delay: {int(new_d * 1000)}ms")
+        self.show_toast(f"Sub Delay: {round(new_d * 1000):+d}ms")
 
     # Docks Toggles
     def toggle_iptv_dock(self):
@@ -1928,6 +2070,18 @@ class MainWindow(QMainWindow):
             self.osc.raise_()
         if hasattr(self, "central_container") and hasattr(self.central_container, "update_layout"):
             self.central_container.update_layout()
+
+    def _open_drawer(self):
+        return next((d for d in self.central_container.drawers if not d.isHidden()), None)
+
+    def action_escape(self):
+        """Esc closes an open drawer first, then leaves fullscreen."""
+        drawer = self._open_drawer()
+        if drawer:
+            drawer.hide()
+            self.setFocus()
+        else:
+            self.exit_fullscreen()
 
     def exit_fullscreen(self):
         if self.isFullScreen():
@@ -2399,8 +2553,8 @@ class MainWindow(QMainWindow):
             self.toggle_play_pause()
             ev.accept()
             return
-        if ev.key() == Qt.Key.Key_Escape and self.isFullScreen():
-            self.exit_fullscreen()
+        if ev.key() == Qt.Key.Key_Escape and (self.isFullScreen() or self._open_drawer()):
+            self.action_escape()
             ev.accept()
             return
 
@@ -2485,10 +2639,18 @@ class MainWindow(QMainWindow):
                 ev.accept()
                 return
             elif key == Qt.Key.Key_BracketLeft:
-                self.action_set_ab_point_a()
+                self._adjust_sub_delay(-0.1)
                 ev.accept()
                 return
             elif key == Qt.Key.Key_BracketRight:
+                self._adjust_sub_delay(0.1)
+                ev.accept()
+                return
+            elif key == Qt.Key.Key_BraceLeft:
+                self.action_set_ab_point_a()
+                ev.accept()
+                return
+            elif key == Qt.Key.Key_BraceRight:
                 self.action_set_ab_point_b()
                 ev.accept()
                 return
@@ -2598,23 +2760,25 @@ class MainWindow(QMainWindow):
         if DCPParser.is_dcp_folder(folder_path):
             self.play_dcp_folder(folder_path)
         else:
-            # Add all media files in folder to playlist
-            count = 0
-            for root, _, files in os.walk(folder_path):
-                for f in files:
-                    ext = os.path.splitext(f)[1].lower()
-                    if ext in (".mp4", ".mkv", ".avi", ".mov", ".mxf", ".webm", ".ts", ".mp3", ".flac"):
-                        full_p = os.path.join(root, f)
-                        self.playlist_mgr.add_item(full_p)
-                        count += 1
-            self.playlist_drawer.refresh_list()
-            self.playlist_dock.show()
-            self.show_toast(f"Queued {count} files from folder")
+            self._add_folder_to_playlist(folder_path)
+
+    def _add_folder_to_playlist(self, folder_path: str, row: int = -1):
+        """Queue a folder in episode order; start playing it if nothing is loaded yet."""
+        added = self.playlist_mgr.add_folder(folder_path, None if row < 0 else row)
+        self.playlist_drawer.refresh_list()
+        self.playlist_dock.show()
+        if not added:
+            self.show_toast("No playable files in that folder")
+            return
+        self.show_toast(f"Queued {len(added)} files from folder")
+        if self.playlist_mgr.current_index < 0 and not getattr(self, "current_media_path", None):
+            index = next(i for i, item in enumerate(self.playlist_mgr.items) if item is added[0])
+            self._play_playlist_index(index)
 
     def _play_playlist_index(self, idx: int):
         item = self.playlist_mgr.set_current(idx)
         if item:
-            self.play_media(item.uri, item.title, item.item_type)
+            self._play_item(item)
 
     def _add_playlist_item(self, uri: str, title: str, itype: str):
         self.playlist_mgr.add_item(uri, title, itype)

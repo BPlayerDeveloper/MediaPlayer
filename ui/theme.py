@@ -78,25 +78,32 @@ QMenu::indicator {
 }
 
 /* Dock Widgets */
-QDockWidget {
+#OverlayDrawer {
+    background-color: #101115;
+    border-left: 1px solid #1f212a;
+}
+
+#OverlayDrawerHeader {
+    background-color: #121318;
+    border-bottom: 1px solid #1f212a;
+}
+
+#OverlayDrawerTitle {
+    background: transparent;
     color: #d1d5db;
     font-weight: 600;
     font-size: 12px;
-    titlebar-close-icon: none;
-    titlebar-normal-icon: none;
 }
 
-QDockWidget::title {
-    background-color: #121318;
-    padding: 8px 12px;
-    border-bottom: 1px solid #1f212a;
-    text-align: left;
-    color: #d1d5db;
+#OverlayDrawerClose {
+    background: transparent;
+    border: none;
+    color: #9ca3af;
+    padding: 2px 8px;
 }
 
-QDockWidget > QWidget {
-    background-color: #101115;
-    border: 1px solid #1a1b22;
+#OverlayDrawerClose:hover {
+    color: #ffffff;
 }
 
 /* Push Buttons */
@@ -582,24 +589,32 @@ QMenu::indicator {
 }
 
 /* Dock Widgets */
-QDockWidget {
+#OverlayDrawer {
+    background-color: #101218;
+    border-left: 1px solid #202531;
+}
+
+#OverlayDrawerHeader {
+    background-color: #12151c;
+    border-bottom: 1px solid #202531;
+}
+
+#OverlayDrawerTitle {
+    background: transparent;
     color: #00d2ff;
     font-weight: 600;
     font-size: 12px;
-    titlebar-close-icon: none;
-    titlebar-normal-icon: none;
 }
 
-QDockWidget::title {
-    background-color: #12151c;
-    padding: 8px 12px;
-    border-bottom: 1px solid #202531;
-    text-align: left;
+#OverlayDrawerClose {
+    background: transparent;
+    border: none;
+    color: #9ca3af;
+    padding: 2px 8px;
 }
 
-QDockWidget > QWidget {
-    background-color: #101218;
-    border: 1px solid #1a1e28;
+#OverlayDrawerClose:hover {
+    color: #ffffff;
 }
 
 /* Push Buttons */

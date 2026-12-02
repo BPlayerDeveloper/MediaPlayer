@@ -141,7 +141,8 @@ The following features have been implemented in the codebase but **have not yet 
 | | `Right` / `Left` | Jump Forward / Backward 10 seconds | Tested |
 | | `Ctrl + G` | Go To... Precision Navigation (Timecode or Frame Jump) | Tested |
 | | `Page Down` / `Up` | Next / Previous Chapter or DCP Reel | Tested |
-| **A-B Loop & Trimmer** | `[` / `]` | Set Point A / Set Point B (Loop Range) | Tested |
+| **Subtitle Delay** | `[` / `]` | -100ms / +100ms | Tested |
+| **A-B Loop & Trimmer** | `Shift+[` / `Shift+]` | Set Point A / Set Point B (Loop Range) | Tested |
 | | `\` | Clear A-B Repeat Loop | Tested |
 | | `Ctrl + Shift + E` | Lossless Clip Trimmer (Zero-Reencode Stream Copy) | Tested |
 | **Color & QC** | `Ctrl + Shift + H` | Toggle Windows 11 Direct HDR Pass-Through | Tested |
