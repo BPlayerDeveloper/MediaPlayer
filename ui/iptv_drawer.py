@@ -6,10 +6,48 @@ Interactive channel navigation, categorization, live stream loading, and instant
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QComboBox,
     QListWidget, QListWidgetItem, QPushButton, QLabel, QFileDialog,
-    QInputDialog, QMessageBox, QFrame
+    QInputDialog, QMessageBox, QFrame, QSizePolicy, QDialog, QFormLayout, QDialogButtonBox
 )
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal, QSize, QTimer
+from urllib.parse import unquote, urlsplit
+import threading
+from core.dash_manifest import is_dash_url
 from core.iptv_manager import IPTVManager, IPTVChannel
+from core.xtream import XtreamError, fetch_live_channels
+
+# Provider lists run to tens of thousands of channels; building a row for each freezes the app
+MAX_ROWS = 300
+
+
+class ProviderLoginDialog(QDialog):
+    """Server, user name and password for an Xtream Codes provider."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("IPTV Provider Login")
+        self.setMinimumWidth(460)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.server = QLineEdit()
+        self.server.setPlaceholderText("http://host:port")
+        self.username = QLineEdit()
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        form.addRow("Server:", self.server)
+        form.addRow("User name:", self.username)
+        form.addRow("Password:", self.password)
+        layout.addLayout(form)
+        note = QLabel("The login is not remembered; stream addresses saved in your history contain it.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #64748b; font-size: 11px;")
+        layout.addWidget(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def values(self):
+        return self.server.text().strip(), self.username.text().strip(), self.password.text().strip()
 
 
 class IPTVChannelItemWidget(QWidget):
@@ -23,6 +61,9 @@ class IPTVChannelItemWidget(QWidget):
         # Name label
         name_lbl = QLabel(channel.name)
         name_lbl.setStyleSheet("color: #f1f5f9; font-weight: 600; font-size: 13px;")
+        # A long name is clipped rather than pushing the badges off the row
+        name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        name_lbl.setToolTip(channel.name)
         layout.addWidget(name_lbl, 1)
 
         # Group Pill
@@ -36,7 +77,9 @@ class IPTVChannelItemWidget(QWidget):
         """)
         layout.addWidget(group_lbl)
 
-        # Resolution Badge
+        # Resolution Badge (left out when unknown)
+        if not channel.resolution:
+            return
         is_4k = "4k" in channel.resolution.lower() or "uhd" in channel.resolution.lower()
         badge_style = """
             background: #0284c7;
@@ -64,6 +107,7 @@ class IPTVDrawer(QWidget):
     def __init__(self, iptv_manager: IPTVManager, parent=None):
         super().__init__(parent)
         self.manager = iptv_manager
+        self.setMinimumWidth(400)  # room for channel name, group and resolution badges
         self._init_ui()
         self._populate_channels()
 
@@ -99,6 +143,9 @@ class IPTVDrawer(QWidget):
 
         # Channel List
         self.channel_list = QListWidget()
+        # Rows are custom widgets with their own margins; the theme's item padding would squash them
+        self.channel_list.setStyleSheet("QListWidget::item { padding: 0px; }")
+        self.channel_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.channel_list.itemDoubleClicked.connect(self._on_item_double_clicked)
         layout.addWidget(self.channel_list, 1)
 
@@ -120,15 +167,23 @@ class IPTVDrawer(QWidget):
 
         layout.addLayout(btn_layout)
 
+        self.btn_login = QPushButton("🔑 Provider Login...")
+        self.btn_login.setToolTip("Server, user name and password (Xtream Codes)")
+        self.btn_login.clicked.connect(self._login_dialog)
+        layout.addWidget(self.btn_login)
+
     def _populate_channels(self, channels=None):
         self.channel_list.clear()
         target = channels if channels is not None else self.manager.channels
-        self.count_lbl.setText(f"{len(target)} channels")
+        if len(target) > MAX_ROWS:
+            self.count_lbl.setText(f"{MAX_ROWS} of {len(target)} shown, search to narrow")
+        else:
+            self.count_lbl.setText(f"{len(target)} channels")
 
-        for ch in target:
+        for ch in target[:MAX_ROWS]:
             item = QListWidgetItem(self.channel_list)
             widget = IPTVChannelItemWidget(ch)
-            item.setSizeHint(widget.sizeHint())
+            item.setSizeHint(QSize(0, max(34, widget.sizeHint().height())))  # width follows the list
             item.setData(Qt.ItemDataRole.UserRole, ch)
             self.channel_list.addItem(item)
             self.channel_list.setItemWidget(item, widget)
@@ -167,7 +222,12 @@ class IPTVDrawer(QWidget):
         dlg.resize(560, 160)
         if dlg.exec():
             url = dlg.textValue().strip()
-            if url:
+            if url and is_dash_url(url):
+                # A .mpd is one stream, not a channel list: add it and play it
+                parts = urlsplit(url)
+                name = f"{unquote(parts.path.rsplit('/', 1)[-1])} ({parts.hostname})"
+                self._add_and_play(name, url)
+            elif url:
                 try:
                     count = self.manager.load_m3u_url(url)
                     self._refresh_categories()
@@ -195,10 +255,54 @@ class IPTVDrawer(QWidget):
             return
         url = dlg2.textValue().strip()
 
-        ch = self.manager.add_custom_channel(name.strip(), url.strip(), group="Custom")
+        self._add_and_play(name.strip(), url.strip())
+
+    def _add_and_play(self, name: str, url: str):
+        ch = self.manager.add_custom_channel(name, url, group="Custom")
+        if is_dash_url(url):
+            ch.resolution = ""  # read from the stream once it plays
         self._refresh_categories()
         self._filter_channels()
         self.channel_selected.emit(ch)
+
+    def _login_dialog(self):
+        dlg = ProviderLoginDialog(self)
+        if dlg.exec():
+            self.load_provider(*dlg.values())
+
+    def load_provider(self, server: str, username: str, password: str):
+        """Fetch a provider's channels without blocking the window."""
+        self.btn_login.setEnabled(False)
+        self.btn_login.setText("Signing in...")
+        result = []
+
+        def work():
+            try:
+                result.append(fetch_live_channels(server, username, password))
+            except XtreamError as e:
+                result.append(e)
+            except Exception as e:  # never leave the button stuck
+                result.append(XtreamError(f"Unexpected error ({type(e).__name__})"))
+
+        def finish():
+            if not result:
+                QTimer.singleShot(100, finish)
+                return
+            self.btn_login.setEnabled(True)
+            self.btn_login.setText("🔑 Provider Login...")
+            self._provider_loaded(result[0])
+
+        threading.Thread(target=work, daemon=True).start()
+        QTimer.singleShot(100, finish)
+
+    def _provider_loaded(self, result):
+        if isinstance(result, Exception):
+            QMessageBox.warning(self, "Provider Login", str(result))
+            return
+        count = self.manager.add_channels(result)
+        self._refresh_categories()
+        self._filter_channels()
+        QMessageBox.information(self, "Provider Login", f"Loaded {count} live channels.")
 
     def _refresh_categories(self):
         current = self.category_combo.currentText()

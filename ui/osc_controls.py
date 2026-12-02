@@ -15,6 +15,7 @@ from core.thumbnail_generator import ThumbnailManager
 from ui.icons import (
     draw_play_icon, draw_pause_icon, draw_stop_icon,
     draw_skip_back_icon, draw_skip_forward_icon,
+    draw_tracks_icon, draw_info_icon,
     draw_frame_step_icon, draw_volume_icon, draw_fullscreen_icon
 )
 
@@ -285,7 +286,7 @@ class OSCControls(QFrame):
         main_layout.setContentsMargins(16, 10, 16, 12)
         main_layout.setSpacing(6)
 
-        # 1. Scrubber Row (Seekbar + Time Label + Source Codec Badge)
+        # 1. Scrubber Row (Seekbar + Time Label)
         scrubber_row = QHBoxLayout()
         scrubber_row.setSpacing(12)
 
@@ -342,9 +343,15 @@ class OSCControls(QFrame):
 
         scrubber_row.addWidget(self.slider, 1)
         scrubber_row.addWidget(self.time_label)
-        scrubber_row.addWidget(self.lbl_codec_badge)
-        scrubber_row.addWidget(self.lbl_color_badge)
         main_layout.addLayout(scrubber_row)
+
+        # Source and colour pipeline badges on their own line, below the timeline
+        info_row = QHBoxLayout()
+        info_row.setSpacing(8)
+        info_row.addWidget(self.lbl_codec_badge)
+        info_row.addWidget(self.lbl_color_badge)
+        info_row.addStretch(1)
+        main_layout.addLayout(info_row)
 
         # 2. Main Controls Row
         controls_row = QHBoxLayout()
@@ -456,12 +463,14 @@ class OSCControls(QFrame):
         self.vol_slider.setToolTip("Volume: 85%")
         self.vol_slider.valueChanged.connect(self._on_vol_changed)
 
-        self.btn_tracks = QPushButton("🔀")
+        self.btn_tracks = QPushButton()
+        self.btn_tracks.setIcon(draw_tracks_icon())
         self.btn_tracks.setToolTip("Track & Stream Selector (Video, Audio, Subtitles) [Ctrl+T]")
         self.btn_tracks.setFixedSize(34, 34)
         self.btn_tracks.clicked.connect(self.open_tracks_clicked.emit)
 
-        self.btn_info = QPushButton("ℹ️")
+        self.btn_info = QPushButton()
+        self.btn_info.setIcon(draw_info_icon())
         self.btn_info.setToolTip("Media & Codec Information (Ctrl+I)")
         self.btn_info.setFixedSize(34, 34)
         self.btn_info.clicked.connect(self.open_codec_info_clicked.emit)

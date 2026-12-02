@@ -263,3 +263,41 @@ def draw_reset_icon(size: int = 16, color: str = "#94a3b8", hover_color: str = "
     icon.addPixmap(_render_pix(color), QIcon.Mode.Normal)
     icon.addPixmap(_render_pix(hover_color), QIcon.Mode.Active)
     return icon
+
+
+def draw_tracks_icon(size: int = 22, color: str = "#cbd5e1") -> QIcon:
+    """Track & stream selector: a list of three streams, each with its own marker."""
+    pix = QPixmap(size, size)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    dot = size * 0.085
+    for y in (size * 0.25, size * 0.50, size * 0.75):
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(QColor(color)))
+        p.drawEllipse(QPointF(size * 0.18, y), dot, dot)
+        pen = QPen(QColor(color), max(1.6, size * 0.09))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawLine(QPointF(size * 0.40, y), QPointF(size * 0.86, y))
+    p.end()
+    return QIcon(pix)
+
+
+def draw_info_icon(size: int = 22, color: str = "#cbd5e1") -> QIcon:
+    """Media & codec information: an "i" inside a circle."""
+    pix = QPixmap(size, size)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    stroke = max(1.6, size * 0.085)
+    p.setPen(QPen(QColor(color), stroke))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawEllipse(QPointF(size * 0.5, size * 0.5), size * 0.38, size * 0.38)
+    pen = QPen(QColor(color), max(2.0, size * 0.11))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    p.drawPoint(QPointF(size * 0.5, size * 0.32))
+    p.drawLine(QPointF(size * 0.5, size * 0.47), QPointF(size * 0.5, size * 0.69))
+    p.end()
+    return QIcon(pix)

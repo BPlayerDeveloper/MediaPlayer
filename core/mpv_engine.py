@@ -67,6 +67,7 @@ from core.nvjpeg2k_engine import NVJPEG2KEngine, NVJPEG2KPlaybackController, is_
 from core.stereo3d_engine import Stereo3DEngine
 from core.shader_integrity import ShaderIntegrityMonitor
 from core.frame_sampler import FrameSampler
+from core.dash_manifest import is_dash_url, fetch_edl
 
 
 class MPVSignalBridge(QObject):
@@ -89,6 +90,7 @@ class MPVSignalBridge(QObject):
     defect_detected_signal = pyqtSignal(str, float)
     shader_miscompile_signal = pyqtSignal(dict)
     video_cover_signal = pyqtSignal(bool)
+    video_params_signal = pyqtSignal()
 
 
 class MPVEngine:
@@ -920,6 +922,7 @@ class MPVEngine:
         def _video_params_observer(_name, val):
             if isinstance(val, dict) and val:
                 self._auto_detect_and_apply_hdr(mpv_video_params=val)
+                self._safe_emit("video_params_signal")
 
         @self.player.property_observer("paused-for-cache")
         def _cache_pause_observer(_name, val):
@@ -971,6 +974,7 @@ class MPVEngine:
         Discard and flush all contents, tracks, external audio/subtitle files,
         custom filters, delays, and state from the previous file before loading new media.
         """
+        self._load_generation = getattr(self, "_load_generation", 0) + 1
         self._logged_color_checkpoints = set()
         self._end_video_conceal()
         # 1. Stop NVJPEG2000 controller if running and clear active flag
@@ -1184,6 +1188,62 @@ class MPVEngine:
             )
 
 
+        if is_dash_url(uri):
+            self._load_after_manifest(uri, start_pos)
+        else:
+            self._load_source(uri, uri, start_pos)
+
+    def get_video_summary(self) -> str:
+        """Codec, resolution and frame rate of the video now decoding, or "" if not known yet."""
+        try:
+            from core.media_inspector import MediaInspector
+
+            params = self.player.video_params or {}
+            codec = str(self.player.video_format or "")
+            width, height = int(params.get("w") or 0), int(params.get("h") or 0)
+            if not codec or not width or not height:
+                return ""
+            pix = str(params.get("hw-pixelformat") or params.get("pixelformat") or "")
+            gamma = str(params.get("gamma") or "")
+            bits = "12" if ("p012" in pix or "p12" in pix) else "10" if ("p010" in pix or "p10" in pix) else "8"
+            track = {
+                "codec": {"h264": "H.264 / AVC", "hevc": "HEVC / H.265", "vp9": "Google VP9",
+                          "av1": "AOMedia AV1"}.get(codec, codec.upper()),
+                "width": width,
+                "height": height,
+                "fps": float(self.player.container_fps or 0),
+                "bits_per_raw_sample": bits,
+                "pix_fmt": pix,
+                "hdr_format": {"pq": "HDR10", "hlg": "HLG"}.get(gamma, ""),
+            }
+            summary = MediaInspector.get_source_summary({"video_tracks": [track]})
+            # Same shorthand as local files, except that smaller sizes read better as "720p"
+            return summary.replace(f"{width}x{height}", f"{height}p")
+        except Exception:
+            return ""
+
+    def _load_after_manifest(self, uri: str, start_pos: Optional[float]):
+        """Read a DASH manifest off the UI thread, then load it unless something else was opened."""
+        generation = self._load_generation
+        try:
+            self.player.command("stop")  # do not leave the previous file playing meanwhile
+        except Exception:
+            pass
+        result = []
+        threading.Thread(target=lambda: result.append(fetch_edl(uri)), daemon=True).start()
+
+        def finish():
+            if generation != self._load_generation:
+                return
+            if not result:
+                QTimer.singleShot(50, finish)
+                return
+            self._load_source(uri, result[0] or uri, start_pos)
+
+        QTimer.singleShot(50, finish)
+
+    def _load_source(self, uri: str, source: str, start_pos: Optional[float]):
+        """Hand ``source`` to mpv; ``uri`` is what the user opened."""
         try:
             if start_pos is not None and float(start_pos) > 0.0:
                 try:
@@ -1197,7 +1257,7 @@ class MPVEngine:
                     pass
 
             self._begin_video_conceal()
-            self.player.command("loadfile", uri, "replace")
+            self.player.command("loadfile", source, "replace")
             self.player.pause = False
             self.is_paused = False
             self._safe_emit("file_loaded_signal", uri)

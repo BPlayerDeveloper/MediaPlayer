@@ -123,7 +123,7 @@ Engineered with a refined Minimalist Studio Dark aesthetic (`#0d0e12`), **BOOB P
   * Renders vertical tick marks along the seekbar for media chapters and DCP reel boundaries.
   * Chapter navigation: `Page Down` (Next Chapter), `Page Up` (Previous Chapter).
 * **A-B Repeat Looping**:
-  * Set Point A (`[`), Point B (`]`), or Clear (`\`).
+  * Set Point A (`Shift+[`), Point B (`Shift+]`), or Clear (`\`).
   * High-visibility glowing amber range highlighted on the seekbar with triangular markers.
   * Automatic instantaneous loop-back seeking when playback reaches Point B.
 * **Speed-Preserving Pitch Audio Correction (`Ctrl+Up` / `Ctrl+Down` / `Ctrl+0`)**:
@@ -242,8 +242,9 @@ Engineered with a refined Minimalist Studio Dark aesthetic (`#0d0e12`), **BOOB P
 | | `Ctrl + G` | **Go To... Precision Navigation Dialog** (Timecode or Frame Jump) |
 | | `Page Down` | **Next Chapter / Reel** |
 | | `Page Up` | **Previous Chapter / Reel** |
-| **A-B Repeat & Trimmer** | `[` | **Set Point A** (Start of Repeat Loop) |
-| | `]` | **Set Point B** (Start Looping A-B) |
+| **Subtitles** | `[` / `]` | Subtitle delay -100ms / +100ms |
+| **A-B Repeat & Trimmer** | `Shift+[` | **Set Point A** (Start of Repeat Loop) |
+| | `Shift+]` | **Set Point B** (Start Looping A-B) |
 | | `\` | **Clear A-B Repeat Loop** |
 | | `Ctrl + Shift + E`| **Lossless Clip Trimmer** (Zero-Reencode Stream Copy) |
 | **Color & QC** | `Ctrl + L` | **Toggle 3D LUT** (.cube / .3dl Look-Up Table) |

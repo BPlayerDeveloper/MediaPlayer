@@ -3,17 +3,61 @@ BOOB Player - Playlist & Play Queue Drawer
 Interactive queue management with drag-and-drop reordering, shuffle, repeat, and item deletion.
 """
 
+import os
+
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QListWidget, QListWidgetItem,
     QPushButton, QLabel, QFileDialog, QInputDialog, QFrame
 )
-from PyQt6.QtCore import Qt, pyqtSignal
-from core.playlist_manager import PlaylistManager, PlaylistItem
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer
+from core.playlist_manager import PlaylistManager, PlaylistItem, natural_key
+
+
+class QueueListWidget(QListWidget):
+    """Play queue list: drag rows to reorder, or drop files and folders from Explorer."""
+
+    reordered = pyqtSignal()
+    paths_dropped = pyqtSignal(list, int)  # local paths, insert row
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDragDropMode(QListWidget.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, ev):
+        if ev.mimeData().hasUrls():
+            ev.acceptProposedAction()
+        else:
+            super().dragEnterEvent(ev)
+
+    def dragMoveEvent(self, ev):
+        if ev.mimeData().hasUrls():
+            ev.acceptProposedAction()
+        else:
+            super().dragMoveEvent(ev)
+
+    def dropEvent(self, ev):
+        if ev.mimeData().hasUrls():
+            paths = [u.toLocalFile() for u in ev.mimeData().urls() if u.isLocalFile()]
+            row = self.indexAt(ev.position().toPoint()).row()
+            ev.acceptProposedAction()
+            if paths:
+                self.paths_dropped.emit(paths, row if row >= 0 else self.count())
+            return
+        super().dropEvent(ev)
+        # Report after Qt has finished moving the rows
+        QTimer.singleShot(0, self.reordered.emit)
 
 
 class PlaylistDrawer(QWidget):
     item_activated = pyqtSignal(int)
     item_added = pyqtSignal(str, str, str)  # uri, title, type
+    folder_added = pyqtSignal(str, int)     # folder, insert row (-1 = end)
+    previous_requested = pyqtSignal()
+    next_requested = pyqtSignal()
+    about_to_clear = pyqtSignal()
 
     def __init__(self, playlist_mgr: PlaylistManager, parent=None):
         super().__init__(parent)
@@ -38,10 +82,24 @@ class PlaylistDrawer(QWidget):
         layout.addLayout(header_row)
 
         # List Widget
-        self.list_widget = QListWidget()
-        self.list_widget.setDragDropMode(QListWidget.DragDropMode.InternalMove)
+        self.list_widget = QueueListWidget()
+        self.list_widget.reordered.connect(self._apply_widget_order)
+        self.list_widget.paths_dropped.connect(self._add_dropped_paths)
         self.list_widget.itemDoubleClicked.connect(self._on_item_double_clicked)
         layout.addWidget(self.list_widget, 1)
+
+        # Move between queue items
+        nav_row = QHBoxLayout()
+        nav_row.setSpacing(6)
+        btn_prev = QPushButton("⏮ Previous")
+        btn_prev.setToolTip("Previous item (Shift+PageUp)")
+        btn_prev.clicked.connect(self.previous_requested.emit)
+        nav_row.addWidget(btn_prev)
+        btn_next = QPushButton("Next ⏭")
+        btn_next.setToolTip("Next item (Shift+PageDown)")
+        btn_next.clicked.connect(self.next_requested.emit)
+        nav_row.addWidget(btn_next)
+        layout.addLayout(nav_row)
 
         # Transport Options (Shuffle, Repeat)
         opt_row = QHBoxLayout()
@@ -65,6 +123,10 @@ class PlaylistDrawer(QWidget):
         btn_add.clicked.connect(self._add_file_dialog)
         btn_row.addWidget(btn_add)
 
+        btn_add_folder = QPushButton("📁 Add Folder...")
+        btn_add_folder.clicked.connect(self._add_folder_dialog)
+        btn_row.addWidget(btn_add_folder)
+
         btn_add_url = QPushButton("🌐 Add URL...")
         btn_add_url.clicked.connect(self._add_url_dialog)
         btn_row.addWidget(btn_add_url)
@@ -76,6 +138,7 @@ class PlaylistDrawer(QWidget):
         layout.addLayout(btn_row)
 
     def refresh_list(self):
+        scroll = self.list_widget.verticalScrollBar().value()
         self.list_widget.clear()
         self.count_lbl.setText(f"{len(self.mgr.items)} items")
 
@@ -85,7 +148,38 @@ class PlaylistDrawer(QWidget):
             list_item = QListWidgetItem(f"{prefix}{icon_tag}{item.title}")
             if idx == self.mgr.current_index:
                 list_item.setForeground(Qt.GlobalColor.cyan)
+            # Remember which queue entry this row is, so a drag can be written back
+            list_item.setData(Qt.ItemDataRole.UserRole, str(id(item)))
             self.list_widget.addItem(list_item)
+        self.list_widget.verticalScrollBar().setValue(scroll)
+
+    def _apply_widget_order(self):
+        """Write the on-screen row order back into the play queue."""
+        by_id = {str(id(item)): item for item in self.mgr.items}
+        rows = range(self.list_widget.count())
+        keys = [self.list_widget.item(r).data(Qt.ItemDataRole.UserRole) for r in rows]
+        selected = {i.data(Qt.ItemDataRole.UserRole) for i in self.list_widget.selectedItems()}
+        if len(keys) == len(by_id) and set(keys) == set(by_id):
+            self.mgr.reorder([by_id[k] for k in keys])
+        self.refresh_list()
+        for r in range(self.list_widget.count()):
+            if self.list_widget.item(r).data(Qt.ItemDataRole.UserRole) in selected:
+                self.list_widget.item(r).setSelected(True)
+
+    def _add_folder_dialog(self):
+        folder = QFileDialog.getExistingDirectory(self, "Add Folder to Play Queue")
+        if folder:
+            self.folder_added.emit(folder, -1)
+
+    def _add_dropped_paths(self, paths: list, row: int):
+        for path in sorted(paths, key=natural_key):
+            before = len(self.mgr.items)
+            if os.path.isdir(path):
+                self.folder_added.emit(path, row)
+            else:
+                self.mgr.insert_item(row, path)
+            row += max(0, len(self.mgr.items) - before)
+        self.refresh_list()
 
     def _on_item_double_clicked(self, item: QListWidgetItem):
         row = self.list_widget.row(item)
@@ -114,7 +208,7 @@ class PlaylistDrawer(QWidget):
             self, "Add Media Files", "",
             "Media Files (*.mp4 *.mkv *.avi *.mov *.mxf *.webm *.flv *.ts *.mp3 *.flac *.wav);;All Files (*.*)"
         )
-        for p in paths:
+        for p in sorted(paths, key=natural_key):
             self.item_added.emit(p, "", "file")
         self.refresh_list()
 
@@ -131,5 +225,6 @@ class PlaylistDrawer(QWidget):
                 self.refresh_list()
 
     def _clear_playlist(self):
+        self.about_to_clear.emit()
         self.mgr.clear()
         self.refresh_list()

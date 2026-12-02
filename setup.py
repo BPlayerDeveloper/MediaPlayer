@@ -148,6 +148,10 @@ build_exe_options = {
         # Imported lazily / by name; listed explicitly so they can never be dropped from the bundle
         "core.shader_integrity",
         "core.frame_sampler",
+        "core.session_store",
+        "core.dash_manifest", "core.xtream",
+        "ui.history_controller",
+        "ui.overlay_drawer",
         "core.nvjpeg2k_engine",
         "core.grok_engine",
     ],
