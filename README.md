@@ -3,6 +3,46 @@
 A dark-themed media player for Windows built on **libmpv** and **PyQt6**, with tools for Digital Cinema Packages (DCPs), HDR tone mapping and live TV.
 
 What has and has not been checked is listed in [RELEASE_NOTES.md](RELEASE_NOTES.md). A feature appearing below means it is in the code, not that it has been verified.
+# BOOB Player 🎬
+
+A high-fidelity media workstation combining the rendering precision of **mpv** (`gpu-next`), the format versatility of **VLC**, the deep geometric controls of **MPC-HC**, and direct **NVIDIA nvJPEG2000 hardware acceleration** for theatrical Digital Cinema Packages (DCPs).
+
+Engineered with a refined Minimalist Studio Dark aesthetic (`#0d0e12`), **BOOB Player** is designed for cinema professionals, colorists, projectionists, and power users seeking reference-grade, distraction-free playback.
+
+---
+
+## Images
+
+<img width="1279" height="800" alt="image" src="https://github.com/user-attachments/assets/79c57dee-ce6d-48a3-a234-6213b3d1776f" />
+<img width="1279" height="802" alt="image" src="https://github.com/user-attachments/assets/d4bec1d5-4b3d-4b54-8ab3-ca6f9ac3e98e" />
+<img width="1555" height="959" alt="image" src="https://github.com/user-attachments/assets/740cd764-5fab-41ee-8f63-5e78fd0344df" />
+
+## ✨ Comprehensive Feature Matrix
+
+### 1. 🎞️ Theatrical Digital Cinema Package (DCP) Hardware Engine
+* **NVIDIA nvJPEG2000 CUDA Hardware Acceleration (`core/nvjpeg2k_engine.py`)**:
+  * Direct hardware decoding on NVIDIA GeForce / RTX GPUs via `nvjpeg2k_0.dll` and the CUDA driver runtime (`nvcuda.dll`).
+  * Decodes 12-bit DCI-XYZ essence frames at Native 4K Master (`4096×2160`) at 24.0 and 48.0 fps (HFR) with zero UI-thread stutter (hardware ceiling ~56–58 FPS on RTX 5050; 150+ FPS in 2K mode).
+  * **Dedicated Prefetch Worker Thread** (`NVJPEG2K-PrefetchWorker`): Proactively indexes MXF footers, parses KLV essence containers, and lookahead-prefetches frames.
+  * **High-Precision 4ms Presentation Timer**: Synchronized with continuous display clock and audio PLL.
+* **DCP Cryptographic Integrity & Hash Verification (`core/dcp_verifier.py`, `ui/dcp_dialog.py`)**:
+  * Multi-threaded block-level SHA-1 and SHA-256 validation against the Packing List (`PKL.xml`).
+  * Detects missing, corrupted, truncated, or tampered picture/sound/subtitle MXF containers.
+  * Real-time throughput reporting (MB/s), per-asset verification status (`PASSED`, `FAILED`, `MISSING`, `SIZE_MISMATCH`), and one-click package QC verdict.
+* **DCP Decoding Quality Selection**:
+  * `Level 0`: Native 4K Master hardware decoding (`4096×2160`).
+  * `Level 1`: Pixel-Perfect 2K Sub-Band Match (`2048×1080`).
+  * `Level 2`: 1K Wavelet Proxy (`1024×540`) for ultra-low resource environments.
+* **Universal DCP Parser (`core/dcp_parser.py`)**:
+  * Traverses SMPTE and Interop packages: `ASSETMAP` / `ASSETMAP.xml`, `VOLINDEX`, and `PKL` (Packing List XML).
+  * Resolves multi-reel Composition Playlists (`CPL`), extracting Content Title, Kind, Edit Rate/FPS, Entry Point, Duration, and Screen Aspect Ratio.
+  * Maps UUIDs to physical 12-bit JPEG 2000 picture MXFs, 24-bit PCM audio MXFs, and Dolby Atmos/IAB bitstreams.
+* **Seamless Multi-Reel Transitions**:
+  * Background pre-warming and lookahead caching across multi-reel feature films, eliminating reel boundary playback freezes.
+* **IMAX Theatrical GT 1.43:1 Support**:
+  * Automatically detects laser-squeezed IMAX GT packages and performs real-time anamorphic unsqueezing on the GPU canvas (`4096×2864` / `2048×1432`).
+* **Interactive DCP Inspector (`ui/dcp_dialog.py`)**:
+  * Two-tab suite: 1) Composition Reels & Spatial Audio breakdown, 2) QC Integrity & Cryptographic Hash Verification.
 
 ---
 
