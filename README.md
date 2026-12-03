@@ -217,4 +217,5 @@ shaders/                  GLSL shaders
 tests/                    unittest modules
 ```
 
-Claude was, in fact, used to implement certain parts (like IPTV and certain windows specific matters alongside a shader precompilation issue. 
+
+#### Note: Claude was, in fact, used to implement certain parts (like IPTV and certain windows specific matters alongside a shader precompilation issue. 
