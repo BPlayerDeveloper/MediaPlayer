@@ -2053,8 +2053,21 @@ class MainWindow(QMainWindow):
     def toggle_tonemap_dock(self):
         self.tonemap_dock.setVisible(not self.tonemap_dock.isVisible())
 
+    def _set_window_border(self, visible: bool):
+        """Windows 11 draws a thin light border on the window; in fullscreen it shows as a line at the screen edge."""
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            colour = ctypes.c_uint(0xFFFFFFFF if visible else 0xFFFFFFFE)  # DEFAULT / NONE
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(int(self.winId())), 34, ctypes.byref(colour), 4)  # DWMWA_BORDER_COLOR
+        except Exception:
+            pass  # older Windows has no such setting
+
     def toggle_fullscreen(self):
         if self.isFullScreen():
+            self._set_window_border(True)
             self.showNormal()
             self.menuBar().show()
             self.statusBar().show()
@@ -2062,6 +2075,7 @@ class MainWindow(QMainWindow):
             self.osc.show()
             self.osc.raise_()
         else:
+            self._set_window_border(False)
             self.showFullScreen()
             self.menuBar().hide()
             self.statusBar().hide()
